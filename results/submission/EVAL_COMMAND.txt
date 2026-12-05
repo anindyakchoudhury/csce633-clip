@@ -1,0 +1,3 @@
+# Official-style evaluation of the submitted checkpoint (same flags as the course eval.slurm)
+python bimodal_exps/clip.py --data_path <DATA>/datasets --ann_path <DATA>/clip_train --init_model --ita_type sogclr --evaluate --checkpoint results/submission/best_model.pth --zs_dataset imagenet --zs_datafolder <DATA>/datasets/imagenet/val --output_dir output/_eval_submission
+# architecture: image_encoder=resnet50 text_encoder=distilbert-base-uncased embed_dim=256 image_res=256

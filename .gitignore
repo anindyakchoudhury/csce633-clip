@@ -1,0 +1,15 @@
+# data, outputs, checkpoints, caches (large / regenerable)
+data/
+output/
+logs/
+.cache/
+.venv/
+.miniforge3/
+*.pth
+*.pth.tmp
+*.tar.gz
+__pycache__/
+*.pyc
+results/.analyze.lock
+# keep results/ (tables, figures, summary) in git, except checkpoints (*.pth above)
+STAGE_LOCAL
