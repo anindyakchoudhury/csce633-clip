@@ -79,13 +79,15 @@ extra statistics. The two full runs use SogCLR with ε applied in the original u
   temperatures barely move: all 100k stay between 0.0086 and 0.0114. With ρ = 3 and step 3e-4 they really
   adapt (median 0.034; 6% go down to the minimum 0.005). That is our best single run (§4.5, `fig7`).
   Two caveats: it changed ρ and the step together, and it is one seed. The other two ρ = 3 runs scored
-  17.35 and 17.47, and 17.93 vs 17.59 (τ = 0.03) is inside seed noise.
+  17.35 and 17.47, but they also have the γ and head-LR changes, so they are not repeats. And 17.93 vs
+  17.59 (τ = 0.03) is inside seed noise.
 - **iSogCLR with ρ = 8 still beats SogCLR by 0.8**, even though its temperatures stay at about 0.01. So that
   gain does not come from the temperatures. The two official implementations handle ε very differently
   (§4.10), which may explain part of it.
-- **SogCLR's ε is applied in shifted units in the official code** (up to ~80× larger than in the paper).
+- **SogCLR's ε is applied in shifted units in the official code** (for a typical anchor, tens of times larger
+  than in the paper).
   Correcting it did **not** improve the score, but with the corrected ε, turning off the moving average
-  (γ = 1) does hurt (§4.10).
+  (γ = 1) scored 0.82 lower (one seed each, §4.10).
 - **When the runs peak.** Looking at the averaged (EMA) weights, CLIP, SigLIP and most SogCLR variants are
   best around epochs 9–12 and lose 0.3–0.9 points after that. Only the iSogCLR runs keep improving until
   epochs 24–30.
@@ -222,7 +224,8 @@ running maximum (the largest $x_{ij}$ ever seen for anchor $i$) used so the expo
 
 **The ε detail.** Without ε, the $e^{-b_i}$ cancels between the top and the bottom. With ε it does not:
 ε is added in shifted units, so in normal units the code uses $\varepsilon_i = 10^{-8}e^{b_i}$, a different
-and bigger ε for every anchor (median $b_i$ went from 1.9 to 4.4, so 7× to 80× bigger). We found this late
+and bigger ε for every anchor (median $b_i$ went from 1.9 to 4.4, so for a typical anchor ~7× bigger at the
+start and ~80× by the end; anchors with a larger $b_i$ get even more). We found this late
 and measured it (§4.10).
 
 **Why the logged SogCLR / iSogCLR loss goes negative.** The code does not log the GCL value
@@ -353,12 +356,17 @@ Because ε decides when well-matched pairs stop contributing (§4.2), the ε det
 we read several results. So we measured it instead of guessing. With `--diag`, the losses log:
 
 - SogCLR: the mean factor $u_i/(u_i+\varepsilon)$ that ε multiplies each anchor's weights by (1 = no
-  effect), the share of anchors with factor < 0.5, the median $b_i$, and the gap between $b_i$ and the
-  current hardest negative.
+  effect; it shows the ε effect only, not the total gradient size), the share of anchors with factor < 0.5,
+  the median $b_i$, and the gap between $b_i$ and the current hardest negative. For the fixed-ε runs it
+  logs both the factor actually used (`diag_fac_used_mean`) and the official formula along the same run
+  (`diag_fac_mean`).
 - iSogCLR: how often the 1e-14 clamp is active, the code's KL estimate, and the share of temperatures
   that are pushed down.
 
 `--sogclr_eps_mode fixed` adds ε in normal units (as in the paper) instead of shifted units.
+
+The statistics are logged every 50 iterations, i.e. **17 batches (~2,200 anchors) per epoch**, so they are
+averages over a sample of anchors, not over all 100k. The factors below are the ones each run actually used.
 
 | ε | τ | γ | factor ep 12 | factor ep 30 | final score | EMA score at ep 30 |
 |---|---|---|---:|---:|---:|---:|
@@ -366,23 +374,24 @@ we read several results. So we measured it instead of guessing. With `--diag`, t
 | official | 0.01 | 1 | – | – | 16.45 | 16.49 |
 | official | 0.03 | 0.8 | 0.95 | – | 17.59 | 17.13 |
 | paper's | 0.01 | 0.8 | 0.93 | 0.41 | 16.76 | 15.87 |
-| paper's | 0.01 | 1 | 0.12 | 0.03 | 15.94 | 15.65 |
+| paper's | 0.01 | 1 | 0.26 | 0.08 | 15.94 | 15.65 |
 
 What it showed (`fig12_review_checks`, `results/diag/diag_eps_table.md`):
 
 1. **The effect is real but starts late.** Official code, τ = 0.01: factor > 0.96 until epoch 9, 0.85 at
-   epoch 12 (14% of anchors more than halved). At τ = 0.03 it is still 0.95 at epoch 12 (the same cosine gap
+   epoch 12 (14% of the logged anchors more than halved). At τ = 0.03 it is still 0.95 at epoch 12 (the same cosine gap
    is 3× smaller in units of x). It also explains why the logged SogCLR loss ended at ~10% of the iSogCLR
    loss although both use τ = 0.01.
 2. **Fixing it did not help.** Best checkpoint 16.76 (epoch 12), but it ended lower than the baseline.
    Within seed noise, no gain. Even the paper's ε shrinks the weights late in training (0.41 at epoch 30).
-3. **With the paper's ε, the memory matters.** γ = 1 collapses the factor (0.03 at epoch 30) and scores
-   ~0.8 lower. Without a memory, $u_i$ is the current batch estimate, which gets tiny as soon as an anchor
-   is easy. So in our runs, the most visible job of the moving average is to control how fast easy anchors
-   are switched off. In the official code the bigger ε already switches them off, which may be why γ made
-   no difference there (one seed each, so a likely explanation, not a proof).
-4. **What it changes.** The τ = 0.03 gain is *not* explained by ε (reducing the ε effect at 0.01 did not
-   give it). iSogCLR's clamp was active for 0.4% of anchors in epoch 1 and never after, so iSogCLR
+3. **With the paper's ε, γ = 1 scored lower.** The factor falls much faster (0.51 / 0.26 / 0.08 at epochs
+   6 / 12 / 30, vs 0.99 / 0.93 / 0.41 with γ = 0.8) and the score is 0.82 lower (15.94 vs 16.76).
+   *Hypothesis (not tested):* without a memory, $u_i$ is the current batch estimate, which gets tiny as soon
+   as an anchor is easy, so easy anchors are switched off sooner. In the official code the bigger ε already
+   switches them off, which might be why γ made no difference there. The factor does not measure the total
+   gradient, and it is one seed each.
+4. **What it changes.** Correcting ε alone at τ = 0.01 did not reproduce the τ = 0.03 gain. iSogCLR's clamp
+   was active for 0.4% of the logged anchors in epoch 1 and never after, so iSogCLR
    effectively has no ε. That difference may explain part of the iSogCLR (ρ = 8) vs SogCLR gap. A SogCLR run
    with ε = 0 would test it; we did not have time.
 
