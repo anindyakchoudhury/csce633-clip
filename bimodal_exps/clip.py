@@ -261,6 +261,7 @@ def train(model, data_loader, optimizer, tokenizer, epoch, max_epoch, warmup_ste
                    "tau_img": float(info_dict.get("avg_image_tau", 0.0)),
                    "tau_txt": float(info_dict.get("avg_text_tau", 0.0)),
                    "elapsed_h": (time.time() - run_start) / 3600.0 if run_start else None}
+            rec.update({k: v for k, v in info_dict.items() if k.startswith('diag_')})   # [CSCE633 DIAG]
             if iter_log_path:
                 append_jsonl(iter_log_path, rec)
             speed = (i + 1) / max(time.time() - t0, 1e-6)
@@ -269,7 +270,8 @@ def train(model, data_loader, optimizer, tokenizer, epoch, max_epoch, warmup_ste
             rec["data_wait_pct"] = wait_pct
             print(f"{header} [{i:>4}/{n_iters}] loss {loss_val:.4f} lr {rec['lr']:.2e} "
                   f"tau {rec['tau_img']:.4f}/{rec['tau_txt']:.4f} | {speed:.2f} it/s, data-wait {wait_pct:.0f}%, "
-                  f"eta {eta/60:.1f} min", flush=True)
+                  f"eta {eta/60:.1f} min"
+                  + (f" | eps-factor {rec['diag_fac_mean']:.3f}" if 'diag_fac_mean' in rec else ""), flush=True)
 
         # ---- official warmup: linear LR increase during the first 500 iterations of epoch 0 ----
         if epoch == 0 and i % step_size == 0 and i <= warmup_iterations and scheduler is not None:
@@ -440,6 +442,9 @@ def main(args):
     if not args.evaluate and final_path.exists() and not args.force:
         print(f"[skip] {final_path} exists -> run already finished. Use --force to retrain.")
         return
+    if args.stop_after_epochs and (out_dir / "diag_done.json").exists() and not args.force:
+        print("[skip] diagnostic run already finished (diag_done.json).")
+        return
 
     if args.distributed:
         utils.init_distributed_mode(args)
@@ -501,8 +506,11 @@ def main(args):
                  vicreg_sim_coeff=args.vicreg_sim_coeff, vicreg_std_coeff=args.vicreg_std_coeff,
                  personalized_tau=args.personalized_tau, use_temp_net=args.isogclr_temp_net, alpha=args.alpha,
                  distributed=args.distributed, N=N, enable_surrogate=args.sogclr_surrogate,
-                 surrogate_c=args.surrogate_c, isogclr_tau_lr=args.isogclr_tau_lr)
+                 surrogate_c=args.surrogate_c, isogclr_tau_lr=args.isogclr_tau_lr,
+                 sogclr_eps_mode=args.sogclr_eps_mode)
     model = model.to(device)
+    if args.diag:
+        model.criterion.diag = True   # [CSCE633 DIAG] log epsilon-suppression / tau-gradient statistics
     if args.channels_last:
         model = model.to(memory_format=torch.channels_last)   # faster convolutions with AMP on V100/A100
 
@@ -600,6 +608,13 @@ def main(args):
                                "elapsed_sec": time.time() - run_start}, last_ckpt)
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+
+        # ---- [CSCE633 DIAG] short diagnostic runs stop here (no final evaluation) ----
+        if args.stop_after_epochs and epoch + 1 >= args.stop_after_epochs:
+            with open(out_dir / "diag_done.json", "w") as f:
+                json.dump({"epochs": epoch + 1, "hours": (time.time() - run_start) / 3600.0}, f)
+            print(f"[diag] stopped after {epoch + 1} epochs", flush=True)
+            return
 
     train_hours = (time.time() - run_start) / 3600.0
 
@@ -712,6 +727,9 @@ if __name__ == '__main__':
     parser.add_argument('--max_iters_per_epoch', default=0, type=int, help='smoke tests only')
     parser.add_argument('--ckpt_every', default=3, type=int, help='[CSCE633] resume-checkpoint period (epochs)')
     parser.add_argument('--no_resume', action='store_true')
+    parser.add_argument('--diag', action='store_true', help='[CSCE633 DIAG] log loss-internal statistics')
+    parser.add_argument('--stop_after_epochs', default=0, type=int, help='[CSCE633 DIAG] stop early (0 = off)')
+    parser.add_argument('--sogclr_eps_mode', default='official', choices=['official', 'fixed'])
     parser.add_argument('--keep_last', action='store_true')
     parser.add_argument('--force', action='store_true')
 

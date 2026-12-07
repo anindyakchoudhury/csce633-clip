@@ -67,6 +67,7 @@ LOSS = {
 #   rho = 3        : makes the iSogCLR DRO constraint active for B=128 (rho < log(127) = 4.84)
 GAMMA_COS = {"sogclr_gamma": 1.0, "gamma_schedule": "cosine", "gamma_min": 0.2, "gamma_decay_epochs": 15}
 HEAD10 = {"head_lr_mult": 10.0}
+DIAG_SHORT = {"diag": True, "stop_after_epochs": 12, "eval_every": 100, "ckpt_every": 100}
 RHO3 = {"rho_I": 3.0, "rho_T": 3.0, "isogclr_tau_lr": 3e-4}
 
 
@@ -117,6 +118,20 @@ EXPERIMENTS = [
     E("sogclr_sqh", 3, ["loss_extra"], "SogCLR with squared-hinge surrogate (SVM-style), c=1",
       LOSS["sogclr"], OPT["adamw"], {"sogclr_surrogate": True, "surrogate_c": 1.0}),
     E("clip_adamw_fixedtau", 3, ["loss_extra"], "CLIP loss with FIXED tau=0.01", {"ita_type": "clip"}, OPT["adamw"]),
+
+    # ------------------------------ Tier 4: epsilon diagnostics (added after the review) ------------------------------
+    # The official SogCLR adds eps=1e-8 AFTER the log-sum-exp rescaling by the running max b_i, so in the
+    # original scale it acts like eps*e^{b_i}. These runs measure how often that shrinks the weights.
+    E("diag_sogclr", 4, ["diag"], "DIAG: baseline SogCLR, 12 epochs, logs eps suppression",
+      LOSS["sogclr"], OPT["adamw"], DIAG_SHORT),
+    E("diag_sogclr_tau003", 4, ["diag"], "DIAG: SogCLR tau=0.03, 12 epochs", LOSS["sogclr"], OPT["adamw"],
+      {"temp": 0.03}, DIAG_SHORT),
+    E("diag_isogclr_rho8", 4, ["diag"], "DIAG: iSogCLR rho=8, 12 epochs, logs clamp + sign of tau gradient",
+      LOSS["isogclr"], OPT["adamw"], DIAG_SHORT),
+    E("fix_sogclr", 4, ["epsfix"], "SogCLR baseline with eps applied in the original scale (full 30 epochs)",
+      LOSS["sogclr"], OPT["adamw"], {"sogclr_eps_mode": "fixed", "diag": True}),
+    E("fix_sogclr_gamma1", 4, ["epsfix"], "Fixed-eps SogCLR with gamma=1 (no moving average)",
+      LOSS["sogclr"], OPT["adamw"], {"sogclr_eps_mode": "fixed", "sogclr_gamma": 1.0, "diag": True}),
 ]
 
 # Seed pairs for mean +- std in the analysis

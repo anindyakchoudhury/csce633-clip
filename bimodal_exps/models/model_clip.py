@@ -59,6 +59,7 @@ class CLIP(nn.Module):
                  siglip_t_init=10.0,        # [CSCE633] SigLIP initial inverse temperature
                  siglip_b_init=None,        # [CSCE633] SigLIP initial bias (None = -log(B-1))
                  isogclr_tau_lr=1e-5,       # [CSCE633] step size of the iSogCLR temperature update
+                 sogclr_eps_mode='official',  # [CSCE633 DIAG] 'official' or 'fixed' epsilon in SogCLR
                  ):
         super().__init__()
 
@@ -109,7 +110,8 @@ class CLIP(nn.Module):
 
         elif self.ita_type == 'sogclr':
             self.criterion = SogCLR_Loss(N=N, world_size=world_size, gamma=sogclr_gamma, temperature=self.temp, bsz=bsz,
-                                         enable_surrogate=enable_surrogate, surrogate_c=surrogate_c)
+                                         enable_surrogate=enable_surrogate, surrogate_c=surrogate_c,
+                                         eps_mode=sogclr_eps_mode)
 
         elif self.ita_type == 'isogclr_new_v2':
             # [CSCE633 PATCH] original passed undefined 'rho_init' -> NameError
@@ -215,6 +217,9 @@ class CLIP(nn.Module):
         else:
             raise NotImplementedError
 
+        # [CSCE633 DIAG] diagnostic statistics computed inside the loss (only when criterion.diag is True)
+        if getattr(self.criterion, 'diag', False):
+            info_dict.update(getattr(self.criterion, 'diag_last', {}))
         return loss_ita, info_dict
 
 

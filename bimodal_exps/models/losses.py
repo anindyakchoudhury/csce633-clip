@@ -91,7 +91,7 @@ class CLIP_Loss(nn.Module):
 # ===========================================================================
 class SogCLR_Loss(nn.Module):
     def __init__(self, N=2900000, gamma=0.1, temperature=0.07, world_size=8, bsz=128, enable_surrogate=False, surrogate_c=1.0,
-                lamda_rho=1.0, lamda_init=1.0):
+                lamda_rho=1.0, lamda_init=1.0, eps_mode='official'):
         
         #Inputs:
         #   N is number of samples in training set
@@ -109,6 +109,14 @@ class SogCLR_Loss(nn.Module):
         self.mask_neg = (1.0 - torch.eye(bsz)).to(_DEVICE)
         self.enable_surrogate = enable_surrogate
         self.c = surrogate_c # margin parameter for the square hinge loss
+        # [CSCE633 DIAG] eps_mode='official': weights = exp(x-b)/(s + eps)  -> eps acts like eps*e^{b} in the
+        #   original scale, so a large historical max b_i can shrink the gradient of sample i.
+        # eps_mode='fixed': weights = exp(x-b)/(s + eps*e^{-b}) -> eps is applied in the ORIGINAL scale,
+        #   so b_i cancels exactly, as intended by the log-sum-exp trick.
+        assert eps_mode in ('official', 'fixed')
+        self.eps_mode = eps_mode
+        self.diag = False          # set True by clip.py to log suppression statistics
+        self.diag_last = {}
 
     def _sqh(self, x):
         return torch.max(torch.zeros_like(x), x + self.c) ** 2
@@ -171,8 +179,36 @@ class SogCLR_Loss(nn.Module):
         self.s_I[image_ids] = s_I.squeeze()
         self.s_T[text_ids] = s_T.squeeze()
         
-        weights_image = exp_image_diffs / (s_I + self.eps)
-        weights_text = exp_text_diffs / (s_T + self.eps)
+        if self.eps_mode == 'fixed':
+            den_I = s_I + self.eps * torch.exp(-self.b_I[image_ids])[:, None]
+            den_T = s_T + self.eps * torch.exp(-self.b_T[text_ids])[None, :]
+        else:
+            den_I = s_I + self.eps
+            den_T = s_T + self.eps
+        weights_image = exp_image_diffs / den_I
+        weights_text = exp_text_diffs / den_T
+
+        if self.diag:
+            # [CSCE633 DIAG] how much the official "+eps" shrinks each sample's weights: factor = s/(s+eps)
+            with torch.no_grad():
+                fac = torch.cat([(s_I / (s_I + self.eps)).flatten(), (s_T / (s_T + self.eps)).flatten()]).float()
+                fac_used = torch.cat([(s_I / den_I).flatten(), (s_T / den_T).flatten()]).float()
+                neg_inf = torch.finfo(image_diffs_d_temps.dtype).min
+                eye = torch.eye(batch_size, device=sim.device, dtype=torch.bool)
+                xmax_I = image_diffs_d_temps.masked_fill(eye, neg_inf).max(dim=1)[0]
+                xmax_T = text_diffs_d_temps.masked_fill(eye, neg_inf).max(dim=0)[0]
+                gap = torch.cat([self.b_I[image_ids] - xmax_I, self.b_T[text_ids] - xmax_T]).float()
+                wsum = torch.cat([weights_image.sum(1) / (batch_size - 1), weights_text.sum(0) / (batch_size - 1)]).float()
+                self.diag_last = {
+                    'diag_fac_mean': fac.mean().item(),              # factor of the OFFICIAL "+eps"
+                    'diag_fac_used_mean': fac_used.mean().item(),    # factor actually applied in this run
+                    'diag_frac_fac_lt_0.5': (fac < 0.5).float().mean().item(),
+                    'diag_frac_fac_lt_0.01': (fac < 0.01).float().mean().item(),
+                    'diag_gap_median': gap.median().item(),
+                    'diag_gap_p90': gap.quantile(0.9).item(),
+                    'diag_b_median': torch.cat([self.b_I[image_ids], self.b_T[text_ids]]).float().median().item(),
+                    'diag_wsum_mean': wsum.mean().item(),
+                }
 
         if torch.any(torch.isnan(weights_image)):
             assert 0, "weights_image has nan."
@@ -301,6 +337,10 @@ class iSogCLR_New_Loss(nn.Module):
         self.s_I[image_ids] = s_I.squeeze()
         self.s_T[text_ids] = s_T.squeeze()
 
+        if getattr(self, 'diag', False):
+            with torch.no_grad():
+                raw = torch.cat([s_I.flatten(), s_T.flatten()]).float()
+                self.diag_last = {'diag_frac_clamped': (raw < self.eps).float().mean().item()}
         s_I = s_I.clamp(min=self.eps)
         s_T = s_T.clamp(min=self.eps)
 
@@ -314,6 +354,13 @@ class iSogCLR_New_Loss(nn.Module):
  
         temp_weight_image = torch.log(s_I / (batch_size-1)) + self.b_I[image_ids][:, None] + self.rho_I - torch.sum(weights_image * image_diffs_d_temps, dim=1, keepdim=True)
         temp_weight_text = torch.log(s_T / (batch_size-1)) + self.b_T[text_ids][None, :] + self.rho_T - torch.sum(weights_text * text_diffs_d_temps, dim=0, keepdim=True)
+        if getattr(self, 'diag', False):
+            # [CSCE633 DIAG] temp_weight = estimated (rho - KL). Positive -> tau shrinks, negative -> tau grows.
+            with torch.no_grad():
+                tw = torch.cat([temp_weight_image.flatten(), temp_weight_text.flatten()]).float()
+                self.diag_last.update({'diag_tw_mean': tw.mean().item(),
+                                       'diag_frac_tw_pos': (tw > 0).float().mean().item(),
+                                       'diag_kl_est_median': (self.rho_I - tw).median().item()})
 
         if self.use_temp_net:
             temp_image_loss = torch.mean(temp_weight_image * tau_image[:, None])

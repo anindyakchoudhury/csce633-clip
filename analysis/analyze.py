@@ -219,7 +219,7 @@ def analyze(out_root, res):
         os.makedirs(d, exist_ok=True)
 
     # ---------------- load every run folder (grid order first, then anything else) ----------------
-    dirs = [d for d in sorted(os.listdir(out_root)) if not d.startswith("_") and os.path.isdir(os.path.join(out_root, d))] \
+    dirs = [d for d in sorted(os.listdir(out_root)) if not d.startswith(("_", "diag_")) and os.path.isdir(os.path.join(out_root, d))] \
         if os.path.isdir(out_root) else []
     dirs = sorted(dirs, key=lambda n: ORDER.index(n) if n in ORDER else 999)
     runs = {d: load_run(os.path.join(out_root, d)) for d in dirs}
@@ -238,7 +238,7 @@ def analyze(out_root, res):
     # ---------------- master table ----------------
     rows = [summary_row(r) for r in runs.values()]
     for e in EXPERIMENTS:                   # list not-yet-started runs too
-        if e["name"] not in runs:
+        if e["name"] not in runs and not e["name"].startswith("diag_"):
             rows.append({"run": e["name"], "tier": e["tier"], "description": e["desc"], "status": "pending"})
     master = pd.DataFrame(rows)
     cols = ["run", "tier", "loss", "optimizer", "status", "epochs_done", "I2T_R1", "T2I_R1", "ZS_top1", "score",
@@ -483,8 +483,8 @@ def analyze(out_root, res):
     n_run = sum(r["status"] == "running" for r in runs.values())
     with open(os.path.join(res, "summary.md"), "w") as f:
         f.write("# CSCE 633 CLIP project - results summary (auto-generated)\n\n")
-        f.write(f"Runs: **{n_done} finished**, {n_run} running, {len(EXPERIMENTS) - n_done - n_run} pending "
-                f"(of {len(EXPERIMENTS)} in the grid).\n\n")
+        f.write(f"Runs: **{n_done} finished**, {n_run} running, {len([e for e in EXPERIMENTS if not e['name'].startswith('diag_')]) - n_done - n_run} pending "
+                f"(of {len([e for e in EXPERIMENTS if not e['name'].startswith('diag_')])} in the grid).\n\n")
         f.write("Score = mean(I2T R@1, T2I R@1, ImageNet zero-shot top-1) on the validation sets, in %. "
                 "'full' = final fp32 evaluation on the full validation sets; 'partial' = in-training evaluation "
                 "(ImageNet subset), for unfinished runs.\n\n")

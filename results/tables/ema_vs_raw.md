@@ -22,3 +22,5 @@
 | sogclr_adamw_s2 | 16.15 | 16.44 | 0.29 |
 | sogclr_sqh | 15.04 | 16.33 | 1.30 |
 | clip_adamw_fixedtau | 14.21 | 14.31 | 0.10 |
+| fix_sogclr | 15.78 | 16.62 | 0.84 |
+| fix_sogclr_gamma1 | 15.66 | 15.86 | 0.21 |

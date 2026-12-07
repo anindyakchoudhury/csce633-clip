@@ -1,6 +1,6 @@
 # CSCE 633 (Fall 2026) Course Project: Improving CLIP Training
 
-**Team:** Anindya Kishore Choudhury, _<teammate name>_
+**Team:** Anindya Kishore Choudhury, Hajira Rana
 **Repo:** `github.com/anindyakchoudhury/csce633-clip` (the trained model is attached under **Releases**)
 
 This README is for my teammate, and for anyone who wants to understand or rerun what we did. It covers
@@ -16,7 +16,7 @@ was set up to run on the Olympus cluster, and the exact commands to reproduce it
 3. [Definitions and the evaluation metric](#3-definitions-and-the-evaluation-metric)
 4. [Theory: the losses, the optimizers and our changes](#4-theory-the-losses-the-optimizers-and-our-changes)
 5. [Settings and parameters](#5-settings-and-parameters)
-6. [The 20 experiments](#6-the-20-experiments)
+6. [The 20 experiments (+ 5 diagnostic runs)](#6-the-20-experiments--5-diagnostic-runs)
 7. [What each file does](#7-what-each-file-does)
 8. [What we changed in the official code](#8-what-we-changed-in-the-official-code)
 9. [How it runs on Olympus](#9-how-it-runs-on-olympus)
@@ -59,28 +59,44 @@ every run is in `results/tables/all_runs.md`.
 
 Best model (`isogclr_rho3`, epoch 24, raw weights): **I2T R@1 14.90, T2I R@1 10.76, ZS top-1 28.12.**
 
+**Diagnostic runs (tier 4, added after the main grid, see §4.10).** Three short runs (12 epochs) only log
+extra statistics. The two full runs use SogCLR with ε applied in the original units, as in the paper.
+
+| Run | What it is | Score | vs. baseline |
+|---|---|---:|---:|
+| `fix_sogclr` | SogCLR, paper's ε, γ = 0.8 | 16.76 | +0.35 |
+| `fix_sogclr_gamma1` | SogCLR, paper's ε, γ = 1 | 15.94 | −0.47 |
+| `diag_sogclr`, `diag_sogclr_tau003`, `diag_isogclr_rho8` | 12-epoch copies with extra logging | – | – |
+
 **What we take from it**
 
-- **Global losses beat mini-batch losses.** With batch size 128, iSogCLR > SogCLR > SigLIP > CLIP. This is
-  what the theory in §4.2 predicts.
+- **Global losses score higher than mini-batch losses.** With batch size 128, iSogCLR > SogCLR > SigLIP > CLIP.
+  This agrees with §4.2, but the iSogCLR vs SogCLR part is not a clean test (see below).
+- **τ = 0.01 is too small here.** This is the most solid finding. Fixed τ = 0.03 gives 17.59, about +1.1
+  over the mean of the two baseline seeds. Every method whose temperature can move (CLIP, SigLIP, iSogCLR
+  ρ = 3) ends between 0.017 and 0.035.
+- **ρ and the step size matter for iSogCLR.** With the official ρ = 8 and τ step 1e-5, the per-sample
+  temperatures barely move: all 100k stay between 0.0086 and 0.0114. With ρ = 3 and step 3e-4 they really
+  adapt (median 0.034; 6% go down to the minimum 0.005). That is our best single run (§4.5, `fig7`).
+  Two caveats: it changed ρ and the step together, and it is one seed. The other two ρ = 3 runs scored
+  17.35 and 17.47, and 17.93 vs 17.59 (τ = 0.03) is inside seed noise.
+- **iSogCLR with ρ = 8 still beats SogCLR by 0.8**, even though its temperatures stay at about 0.01. So that
+  gain does not come from the temperatures. The two official implementations handle ε very differently
+  (§4.10), which may explain part of it.
+- **SogCLR's ε is applied in shifted units in the official code** (up to ~80× larger than in the paper).
+  Correcting it did **not** improve the score, but with the corrected ε, turning off the moving average
+  (γ = 1) does hurt (§4.10).
 - **When the runs peak.** Looking at the averaged (EMA) weights, CLIP, SigLIP and most SogCLR variants are
   best around epochs 9–12 and lose 0.3–0.9 points after that. Only the iSogCLR runs keep improving until
   epochs 24–30.
-- **ρ matters for iSogCLR.** With the official ρ = 8 (and τ step size 1e-5), the per-sample temperatures
-  barely move: all 100k stay between 0.0086 and 0.0114. With ρ = 3 they really adapt (median 0.034; 6% go
-  down to the minimum 0.005), and that is our best run (§4.5, `fig7`).
-- **iSogCLR with ρ = 8 still beats SogCLR by 0.8**, even though its temperatures stay at about 0.01. So that
-  gain does not come from the temperatures. The two official implementations differ in other details
-  (for example how the moving average is normalized) that we did not isolate.
 - **Weight averaging helps.** 17 of the 20 runs ended up selecting the EMA weights. The gain is biggest
   while the learning rate is still high, and for unstable runs (RMSProp: +1.4 to +2.1 points).
-- **τ = 0.01 is too small here.** Fixed τ = 0.03 also gives +1.18. This agrees with iSogCLR ρ = 3, which
-  pushes the learned temperatures up by itself.
-- **Optimizer:** AdamW is clearly the best. Plain RMSProp was unstable (its best checkpoint was at epoch 3,
-  and it got worse after that). SGD-Nesterov did reasonably well even without tuning.
-- **Things that did not really help:** the γ-cosine schedule, the 10× head LR, and turning off the moving
-  average (γ = 1). The gaps (≤ 0.3) are about the size of the seed-to-seed noise (baseline seeds:
-  16.41 vs 16.60).
+- **Optimizer:** at the learning rates we used, AdamW is clearly the best. Plain RMSProp was unstable (its
+  best checkpoint was at epoch 3, and it got worse after that), but it ran with AdamW's learning rate,
+  which may just be too big for it. SGD-Nesterov did reasonably well even without tuning.
+- **Things that did not really help:** the γ-cosine schedule, the 10× head LR, and (with the official
+  code) turning off the moving average (γ = 1). The gaps (≤ 0.3) are about the size of the seed-to-seed
+  noise (baseline seeds: 16.41 vs 16.60).
 
 ---
 
@@ -171,10 +187,23 @@ $\mathbb E[1/\hat g] \ge 1/\mathbb E[\hat g]$.
 
 **Small example.** Say the true $g = 1.0$, and the batch estimate is 0.5 or 1.5 with equal chance.
 - The average of $\hat g$ is 1.0, which is fine (unbiased).
-- The average of $1/\hat g$ is $(2 + 0.667)/2 = 1.333$, not 1.0. So the gradient is about 33% off,
-  just from batch noise.
+- The average of $1/\hat g$ is $(2 + 0.667)/2 = 1.333$, not 1.0. So $1/\hat g$ is 33% too big on average.
 
-The smaller the batch, the noisier $\hat g$ and the bigger the bias.
+This example only shows that a nonlinear function of an unbiased estimate is biased. In the real gradient
+$\nabla\hat g/\hat g$ the top and the bottom come from the same batch and are correlated, so the real bias
+is not simply 33%. The point is that the bias does not average out over steps, and it grows as the batch
+gets smaller.
+
+**CLIP is the same loss with a big ε.** Because $s_{ii}-s_{ii}=0$, the CLIP loss of anchor $i$ is
+$\log(1+(|B|-1)\hat g_i) = \log(|B|-1) + \log\big(\tfrac{1}{|B|-1} + \hat g_i\big)$. So, up to a constant
+and the factor τ, CLIP is the GCL on the batch with $\varepsilon = 1/127 \approx 0.008$. The gradient of
+$\log(\varepsilon+g)$ is $\nabla g/(\varepsilon+g)$, so every anchor's gradient is multiplied by
+$g/(\varepsilon+g)$, which drops below one half once $g<\varepsilon$. So **ε decides when a pair that is
+already matched well stops contributing**:
+- CLIP ($\varepsilon=1/127$): as soon as the positive beats the sum of the negatives.
+- GCL with $\varepsilon=10^{-8}$ (the code's value): only when the hardest negative is ~13.6 units of
+  $x=(s_{ij}-s_{ii})/\tau$ below the positive, i.e. a cosine gap of 0.136 at τ = 0.01
+  ($\log(10^{-8}\cdot127)\approx-13.6$).
 
 ### 4.3 SogCLR (the baseline)
 
@@ -187,8 +216,14 @@ G = \frac{\tau}{m}\sum_{i\in B}\frac{1}{\varepsilon + u_i}\nabla \hat g_i
 $$
 
 $u_i$ averages the noisy estimates over many visits, so $1/u_i$ is a much better weight than
-$1/\hat g_i$. In the code, the weights are $\exp((s_{ij}-s_{ii})/\tau - b_i)/u_i$, where $b_i$ is a
-running maximum used so the exponential never overflows (log-sum-exp trick).
+$1/\hat g_i$. In the code, the weights are $\exp(x_{ij} - b_i)/(\tilde u_i + \varepsilon)$, where $b_i$ is a
+running maximum (the largest $x_{ij}$ ever seen for anchor $i$) used so the exponential never overflows
+(log-sum-exp trick), and $\tilde u_i = u_i e^{-b_i}$ is $u_i$ stored in the same shifted units.
+
+**The ε detail.** Without ε, the $e^{-b_i}$ cancels between the top and the bottom. With ε it does not:
+ε is added in shifted units, so in normal units the code uses $\varepsilon_i = 10^{-8}e^{b_i}$, a different
+and bigger ε for every anchor (median $b_i$ went from 1.9 to 4.4, so 7× to 80× bigger). We found this late
+and measured it (§4.10).
 
 **Why the logged SogCLR / iSogCLR loss goes negative.** The code does not log the GCL value
 $\tau\log(\varepsilon+g)$. It back-propagates the surrogate
@@ -216,9 +251,9 @@ It comes from **KL-regularized distributionally robust optimization**. The term 
 closed form of $\max_p \sum_j p_j \ell_j - \tau\,\mathrm{KL}(p\,\|\,\text{uniform})$. That is the same
 KL problem as HW3.
 
-### 4.5 Our analysis: why ρ = 8 does nothing at batch size 128
+### 4.5 Our analysis of ρ (and a mistake we corrected)
 
-Let $x_j = (s_{ij}-s_{ii})/\tau$ and let $p = \text{softmax}(x)$ over the negatives. Take the derivative of
+Let $x_j = (s_{ij}-s_{ii})/\tau$ and let $p = \text{softmax}(x)$ over the $N$ negatives. Take the derivative of
 the per-sample objective with respect to τ:
 
 $$
@@ -227,21 +262,30 @@ $$
 = \rho - \mathrm{KL}\big(p\,\|\,\text{uniform}\big).
 $$
 
-(Step: $\log g = \log\sum_j e^{x_j} - \log(B-1)$ and $\mathbb E_p[x] = \log\sum_j e^{x_j} - H(p)$, so
-$\log g - \mathbb E_p[x] = H(p) - \log(B-1) = -\mathrm{KL}(p\|u)$.) We also checked this numerically
+(Step: $\log g = \log\sum_j e^{x_j} - \log N$ and $\mathbb E_p[x] = \log\sum_j e^{x_j} - H(p)$, so
+$\log g - \mathbb E_p[x] = H(p) - \log N = -\mathrm{KL}(p\|u)$.) We also checked this numerically
 against the code's gradient.
 
-The KL to a uniform distribution over $B-1 = 127$ items can be **at most $\log 127 \approx 4.84$**. So with
-the official **ρ = 8**, the gradient is always positive and every τ just drifts down to its minimum. On top
-of that, the official τ step size is $10^{-5}$, so in 30 visits τ hardly moves at all. So ρ = 8 never gives τ a
-target to move toward.
+**What ρ means.** $\mathrm{KL}(p\|u) = \log N - H(p)$, so the gradient is zero when $e^{H(p)} = N e^{-\rho}$.
+$e^{H(p)}$ is the "effective number" of negatives that get the weight. So ρ tells each anchor how many
+negatives to focus on, and $\tau_i$ moves until that is true. In the global objective $N = 99{,}999$:
+- **ρ = 8** → $99{,}999\,e^{-8} \approx 34$ negatives: very peaked, needs a very sharp τ.
+- **ρ = 3** → about 5,000 negatives: much flatter, so a larger τ.
 
-With **ρ = 3** (< 4.84), the optimum is where $\mathrm{KL}(p\|u) = \rho$:
-- a sample whose negatives are very "peaked" (some very hard negatives) gets a **larger** τ, and
-- a sample with "easy" negatives gets a **smaller** τ.
+**The mistake in our first version.** We first bounded the KL with the 127 negatives of one batch,
+$\mathrm{KL} \le \log 127 = 4.84$, and said ρ = 8 can never be reached. That is only true for a pure batch
+estimate, which the code uses in the first epoch. After that, $g$ is the moving average $u_i$ over the
+whole dataset and the bound is $\log 99{,}999 = 11.51$, so ρ = 8 is reachable. The diagnostic run
+`diag_isogclr_rho8` confirmed it: the median KL estimate was 3.2 in epoch 1, passed 4.84 around epoch 6,
+and was 7.3 at epoch 12 (`fig12`, panel b).
 
-We also raised the τ step size to $3\times10^{-4}$ so it can actually move in 30 visits (τ is kept in
-[0.005, 0.05] by the code). This is run `isogclr_rho3`, our best run.
+**The step size (this part was right).** The official τ step is $10^{-5}$ and the update is clipped to
+±5, so in 30 visits τ can move at most $30\times5\times10^{-5} = 0.0015$. Whatever ρ says, τ is frozen.
+
+**Our choice.** ρ = 3: a clearly flatter target than 8, but not near 0 (which would ask for almost uniform
+weights and push every τ to the maximum). τ step $3\times10^{-4}$, so that $30\times5\times\eta = 0.045$, the
+width of the allowed range [0.005, 0.05]. Both were changed in the same run (`isogclr_rho3`, our best run),
+so it tests the combination, not ρ alone.
 
 **What the runs actually showed** (`fig7_isogclr_temperatures`, `fig10_temperature_trajectory`):
 
@@ -250,16 +294,15 @@ We also raised the τ step size to $3\times10^{-4}$ so it can actually move in 3
 | ρ = 8, step 1e-5 (official) | mean 0.0100, all between 0.0086 and 0.0114 |
 | ρ = 3, step 3e-4 | median 0.034; 91% above 0.01; 6% at the minimum 0.005 |
 
-Most samples are "peaked" (KL > 3 at τ = 0.01), so their τ grows until the softmax is flat enough; a
-small group with no standout negative goes down to the minimum. This agrees with the separate finding
-that a fixed τ = 0.03 beats τ = 0.01 for SogCLR (+1.18). Also, the learnable τ of CLIP and SigLIP ends
-around 0.016–0.026 (`fig10`), so 0.01 is too small in general.
+Most samples are "peaked" (KL > 3 at τ = 0.01), so with ρ = 3 their τ grows until the weights are flat
+enough; a small group with no standout negative goes down to the minimum. This agrees with the separate
+finding that a fixed τ = 0.03 beats τ = 0.01 for SogCLR (+1.18). Also, the learnable τ of CLIP and SigLIP
+ends around 0.016–0.026 (`fig10`), so 0.01 is too small in general.
 
-One correction to the simple picture above: the formula ρ − KL is exact when the code's estimate equals
-the current batch (we checked that numerically). After epoch 0 the code uses the moving-average
-estimate, so the measured gradient can have either sign. With ρ = 8 we expected every τ to shrink, but
-it went slightly up for 59% of the samples. Either way, with step 1e-5 the total change is at most about
-±0.0015, so the temperatures are effectively frozen at 0.01.
+With ρ = 8 we had first expected every τ to shrink, but 59% ended slightly above 0.01. That was the hint
+that our bound was wrong. `diag_isogclr_rho8` shows why: in epoch 1, 99.6% of the temperatures are pushed
+down, but as the KL estimate rises toward 8 that share falls to 54% by epoch 12. Mixed signs plus a tiny
+step = frozen temperatures.
 
 ### 4.6 SigLIP (4th loss)
 
@@ -304,6 +347,45 @@ weight decay in the first place.
 - **Head LR × 10:** the two projection layers (2048→256 and 768→256) start random while the encoders are
   pretrained, so they get a 10× larger learning rate.
 
+### 4.10 The ε check (tier 4)
+
+Because ε decides when well-matched pairs stop contributing (§4.2), the ε detail in §4.3 could change how
+we read several results. So we measured it instead of guessing. With `--diag`, the losses log:
+
+- SogCLR: the mean factor $u_i/(u_i+\varepsilon)$ that ε multiplies each anchor's weights by (1 = no
+  effect), the share of anchors with factor < 0.5, the median $b_i$, and the gap between $b_i$ and the
+  current hardest negative.
+- iSogCLR: how often the 1e-14 clamp is active, the code's KL estimate, and the share of temperatures
+  that are pushed down.
+
+`--sogclr_eps_mode fixed` adds ε in normal units (as in the paper) instead of shifted units.
+
+| ε | τ | γ | factor ep 12 | factor ep 30 | final score | EMA score at ep 30 |
+|---|---|---|---:|---:|---:|---:|
+| official | 0.01 | 0.8 | 0.85 | ≈0.20 (estimated) | 16.41 / 16.60 (2 seeds) | 16.31 / 16.10 |
+| official | 0.01 | 1 | – | – | 16.45 | 16.49 |
+| official | 0.03 | 0.8 | 0.95 | – | 17.59 | 17.13 |
+| paper's | 0.01 | 0.8 | 0.93 | 0.41 | 16.76 | 15.87 |
+| paper's | 0.01 | 1 | 0.12 | 0.03 | 15.94 | 15.65 |
+
+What it showed (`fig12_review_checks`, `results/diag/diag_eps_table.md`):
+
+1. **The effect is real but starts late.** Official code, τ = 0.01: factor > 0.96 until epoch 9, 0.85 at
+   epoch 12 (14% of anchors more than halved). At τ = 0.03 it is still 0.95 at epoch 12 (the same cosine gap
+   is 3× smaller in units of x). It also explains why the logged SogCLR loss ended at ~10% of the iSogCLR
+   loss although both use τ = 0.01.
+2. **Fixing it did not help.** Best checkpoint 16.76 (epoch 12), but it ended lower than the baseline.
+   Within seed noise, no gain. Even the paper's ε shrinks the weights late in training (0.41 at epoch 30).
+3. **With the paper's ε, the memory matters.** γ = 1 collapses the factor (0.03 at epoch 30) and scores
+   ~0.8 lower. Without a memory, $u_i$ is the current batch estimate, which gets tiny as soon as an anchor
+   is easy. So in our runs, the most visible job of the moving average is to control how fast easy anchors
+   are switched off. In the official code the bigger ε already switches them off, which may be why γ made
+   no difference there (one seed each, so a likely explanation, not a proof).
+4. **What it changes.** The τ = 0.03 gain is *not* explained by ε (reducing the ε effect at 0.01 did not
+   give it). iSogCLR's clamp was active for 0.4% of anchors in epoch 1 and never after, so iSogCLR
+   effectively has no ε. That difference may explain part of the iSogCLR (ρ = 8) vs SogCLR gap. A SogCLR run
+   with ε = 0 would test it; we did not have time.
+
 ---
 
 ## 5. Settings and parameters
@@ -323,7 +405,7 @@ weight decay in the first place.
 | ρ (iSogCLR) | 8 (official); 3 in the `rho3` / `proposed_isogclr` runs | §4.5 |
 | EMA decay | 0.999 | ours |
 | evaluation during training | every 3 epochs, raw + EMA, COCO 5k + 5k ImageNet images | ours |
-| mixed precision (AMP) + channels-last | on | speed; the loss itself is computed in fp32 |
+| mixed precision (AMP) + channels-last | on | speed; exp/log in the loss run in fp32, but the similarity matrix product still runs in fp16 under autocast |
 | data-loader workers | 8 (= CPUs per GPU on Olympus) | the official code used 2 |
 | seed | 42 (seed 2 for the `_s2` runs) | |
 
@@ -344,9 +426,9 @@ weight decay in the first place.
 
 ---
 
-## 6. The 20 experiments
+## 6. The 20 experiments (+ 5 diagnostic runs)
 
-`python experiments/grid.py list` prints this. "Tier" is the order they ran in.
+`python experiments/grid.py list --tiers 1,2,3,4` prints this. "Tier" is the order they ran in.
 
 | # | Run | Tier | Loss | Optimizer | Extra |
 |---:|---|---:|---|---|---|
@@ -370,6 +452,14 @@ weight decay in the first place.
 | 17 | `sogclr_adamw_s2` | 3 | = #0 | | seed 2 |
 | 18 | `sogclr_sqh` | 3 | SogCLR squared hinge | AdamW | c = 1 |
 | 19 | `clip_adamw_fixedtau` | 3 | CLIP, fixed τ = 0.01 | AdamW | |
+| 20 | `diag_sogclr` | 4 | = #0 | AdamW | 12 epochs, `--diag` logging |
+| 21 | `diag_sogclr_tau003` | 4 | = #11 | AdamW | 12 epochs, `--diag` logging |
+| 22 | `diag_isogclr_rho8` | 4 | = #2 | AdamW | 12 epochs, `--diag` logging |
+| 23 | `fix_sogclr` | 4 | SogCLR, paper's ε | AdamW | `--sogclr_eps_mode fixed`, 30 epochs |
+| 24 | `fix_sogclr_gamma1` | 4 | SogCLR, paper's ε | AdamW | same + γ = 1 |
+
+Tier 4 was added after the main grid had finished, to check our own analysis (§4.5, §4.10). It is not in
+the default `TIERS=1,2,3`, so with `TIERS=4` its indices are 0–4.
 
 Requirements check: 4 main losses (≥ 3 required) plus 2 variants, and 3 optimizers (≥ 2 required), including
 a 3 loss × 2 optimizer factorial.
@@ -390,7 +480,8 @@ clip633/
 │   │                         (raw + EMA), keeps the best checkpoint, resumes after a crash, skips finished
 │   │                         runs, final fp32 evaluation on the full validation sets
 │   ├── models/model_clip.py  the CLIP model: ResNet-50 + DistilBERT + 2 linear heads + the chosen loss
-│   ├── models/losses.py      all losses: CLIP, SogCLR (+ squared hinge), iSogCLR, SigLIP, ...
+│   ├── models/losses.py      all losses: CLIP, SogCLR (+ squared hinge, ε mode), iSogCLR, SigLIP, ...
+│                             (+ the `--diag` statistics of §4.10)
 │   ├── optim/optim_factory.py  parameter groups (no weight decay on biases/scalars, head-LR group)
 │   │                         and the optimizers (AdamW, RMSProp, SGD-Nesterov, ...)
 │   ├── scheduler/            warm-up + cosine LR schedule (official, from timm)
@@ -398,11 +489,14 @@ clip633/
 │   ├── zeroshot_transfer/classes.py  the 1000 ImageNet class names + the 10 prompt templates
 │   └── utils.py              small helpers (official)
 │
-├── experiments/grid.py       ALL 20 experiments in one place (single source of truth). Also:
+├── experiments/grid.py       ALL 25 experiments in one place (single source of truth). Also:
 │                             builds the command for each run, runs the smoke test, and copies
 │                             the data to the node's local disk when STAGE_LOCAL is on
 ├── analysis/analyze.py       reads every run's logs -> tables (.csv/.md/.tex), 10 figures (.png/.pdf),
 │                             results/summary.md, and copies the best checkpoint to results/submission/
+│                             (skips the diag_ runs)
+├── analysis/diag_eps.py      tier-4 runs -> results/diag/ (per-epoch table + csv) and fig11
+├── analysis/fig_review_checks.py  results/diag + raw_logs -> fig12 (the 3-panel figure in the report)
 │
 ├── scripts/                  everything for Olympus
 │   ├── config.sh             THE settings file: paths, Slurm partition/QOS/GPU, parallel runs, tiers
@@ -422,7 +516,7 @@ clip633/
 │   ├── test_units.py         unit tests: losses, γ schedule, metric == official code, param groups
 │   └── run_cpu_pipeline.sh   runs 10 grid configs + the analysis on CPU with fake data
 │
-└── results/                  generated (small, in git): summary.md, tables/, figures/, raw_logs/,
+└── results/                  generated (small, in git): summary.md, tables/, figures/, raw_logs/, diag/,
                               submission/ (best_model.pth is NOT in git, see Releases)
 ```
 
@@ -436,6 +530,8 @@ and the evaluation protocol are not changed**, so our checkpoint loads in the of
 
 **New features**
 - SigLIP loss; squared-hinge option for SogCLR; γ schedule; head-LR multiplier; τ step size for iSogCLR exposed.
+- Diagnostics: `--diag` (extra loss statistics in `iter_log`), `--sogclr_eps_mode {official,fixed}`,
+  `--stop_after_epochs` (for the 12-epoch diagnostic runs).
 - EMA of the weights; evaluation every 3 epochs (raw + EMA); best-checkpoint selection; final full fp32 evaluation.
 - Automatic resume (`checkpoint_last.pth`, saved every 3 epochs), and finished runs are skipped.
 - Logging to JSON-lines files (`iter_log`, `train_log`, `eval_log`), including "data-wait %" (how long the
@@ -450,7 +546,9 @@ and the evaluation protocol are not changed**, so our checkpoint loads in the of
 - The learnable CLIP temperature (a scalar) got weight decay, because the test was `len(shape) == 1`. Now `<= 1`.
 - VICReg / onlineCLR crashed on a single GPU (variable only defined in the multi-GPU branch).
 - All `.cuda()` calls replaced by a device helper (so the tests run on CPU).
-- The loss is computed in fp32 even under mixed precision ($\exp(x/0.01)$ is fragile in fp16).
+- The exponentials and logs of the loss are computed in fp32 even under mixed precision ($\exp(x/0.01)$ is
+  fragile in fp16). Note: the similarity matrix product itself still runs in fp16 under autocast, so each
+  $s_{ij}$ has ~3 significant digits (up to ~0.025 error in $x$ at τ = 0.01). We did not change this.
 - The temperature-network stub returned `None`; it now fails with a clear message.
 - The SogCLR/iSogCLR negative mask is sliced to the real batch size (safe if a partial batch ever happens).
 
@@ -598,7 +696,18 @@ python analysis/analyze.py --out_root output --results results   # re-plot from 
 To re-plot from the downloaded bundle, put the runs' log files in `output/<run>/` (they are also copied to
 `results/raw_logs/<run>/`), then run the last command.
 
-### 10.7 Run one experiment by hand (on a GPU node)
+### 10.7 The diagnostic runs (tier 4)
+
+```bash
+TIERS=4 bash scripts/run_all.sh --skip-smoke         # the 5 tier-4 runs (indices 0-4 within tier 4)
+source scripts/env.sh
+python analysis/diag_eps.py --out_root output --results results     # table + fig11
+python analysis/fig_review_checks.py --results results              # fig12 (report figure)
+```
+
+The short `diag_` runs write `diag_done.json` instead of `final_metrics.json`. `analyze.py` ignores them.
+
+### 10.8 Run one experiment by hand (on a GPU node)
 
 ```bash
 python experiments/grid.py cmd --index 12          # prints the full clip.py command of run 12
@@ -630,6 +739,8 @@ python experiments/grid.py run --index 12          # runs it
 | `tables/all_runs.*` | every run with all three metrics, selected epoch, hours, GPU |
 | `tables/loss_comparison.*`, `optimizer_by_loss.*`, `ablations.*`, `ema_vs_raw.*`, `seeds.*` | the tables for the report (`.tex` can be pasted into LaTeX) |
 | `figures/fig1 … fig10` | loss curves, optimizer panels, training loss, ablation bars, γ study, score vs time, τ histograms, EMA gain, metric components, τ during training |
+| `figures/fig11`, `fig12` | ε / KL diagnostics (fig12 is the one in the report) |
+| `diag/` | `diag_eps_table.md` + one csv per tier-4 run (per-epoch diagnostic statistics) |
 | `submission/model_info.json`, `EVAL_COMMAND.txt` | which run was selected and how to evaluate it |
 | `raw_logs/<run>/` | copies of all the small log files |
 
@@ -644,15 +755,21 @@ Only the validation sets are used, as the project asks.
 ## 12. Limitations and honest notes
 
 - Most settings have **one seed**. Seed-to-seed differences were 0.1–0.6 points, so gaps smaller than that
-  should not be over-read. That includes `isogclr_rho3` vs `proposed_isogclr` (17.93 vs 17.35/17.47).
-- **ρ = 3 and the τ step size 3e-4 were chosen from the analysis in §4.5, not tuned.** A small sweep might
-  do better.
+  should not be over-read. That includes `isogclr_rho3` vs `proposed_isogclr` (17.93 vs 17.35/17.47) and
+  `isogclr_rho3` vs `sogclr_tau003` (17.93 vs 17.59).
+- **ρ = 3 and the τ step size 3e-4 were chosen from the analysis in §4.5, not tuned, and changed together.**
+  A sweep over ρ with the step fixed would separate them. Our first reason for ρ = 3 (the log 127 bound)
+  was wrong; the effective-negatives view in §4.5 is the corrected one.
+- Model selection used the same validation sets we report, so all scores are a bit optimistic.
+- Some explanations are hypotheses we did not test directly: why RMSProp breaks (no momentum), the
+  "near-duplicate negatives" reason for τ = 0.01 being too sharp, and the ε / coupling reason for the
+  SogCLR vs CLIP gap.
 - **The SGD and RMSProp learning rates were not tuned** (standard values). The RMSProp result says more
   about this learning rate than about RMSProp in general.
 - In-training evaluation uses a 5k-image ImageNet subset (for speed). The final numbers use the full set.
   The two agree well (e.g. 15.17 on the subset vs 15.16 on the full set for `clip_adamw` at epoch 12).
-- The official SogCLR and iSogCLR code differ in more than the temperatures, so "iSogCLR ρ = 8 vs SogCLR"
-  is not a clean test of individual temperatures. "ρ = 3 vs ρ = 8" (same code) is.
+- The official SogCLR and iSogCLR code differ in more than the temperatures (ε above all, §4.10), so
+  "iSogCLR ρ = 8 vs SogCLR" is not a clean test of individual temperatures. "ρ = 3 vs ρ = 8" (same code) is.
 - All numbers are validation numbers. The project's test sets are hidden.
 
 ---

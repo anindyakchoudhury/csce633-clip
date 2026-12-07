@@ -22,3 +22,5 @@
 | sogclr_adamw_s2 | 3 | SogCLR | AdamW | done | 30 | 14.58 | 10.75 | 24.48 | 16.60 | full | ep12-ema | 16.15 | 16.44 | 1.56 | Tesla V100-SXM2-32GB | Baseline, seed 2 |
 | sogclr_sqh | 3 | SogCLR-SQH | AdamW | done | 30 | 15.46 | 9.94 | 23.69 | 16.36 | full | ep9-ema | 15.04 | 16.33 | 1.56 | Tesla V100-SXM2-32GB | SogCLR with squared-hinge surrogate (SVM-style), c=1 |
 | clip_adamw_fixedtau | 3 | CLIP (fixed tau) | AdamW | done | 30 | 12.32 | 9.33 | 21.49 | 14.38 | full | ep30-ema | 14.21 | 14.31 | 1.55 | Tesla V100-SXM2-32GB | CLIP loss with FIXED tau=0.01 |
+| fix_sogclr | 4 | SogCLR | AdamW | done | 30 | 15.00 | 10.92 | 24.35 | 16.76 | full | ep12-ema | 15.78 | 16.62 | 1.74 | Tesla V100-SXM2-32GB | SogCLR baseline with eps applied in the original scale (full 30 epochs) |
+| fix_sogclr_gamma1 | 4 | SogCLR | AdamW | done | 30 | 12.76 | 10.28 | 24.79 | 15.94 | full | ep15-ema | 15.66 | 15.86 | 1.61 | Tesla V100-SXM2-32GB | Fixed-eps SogCLR with gamma=1 (no moving average) |
